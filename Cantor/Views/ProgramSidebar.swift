@@ -26,7 +26,14 @@ struct ProgramSidebar: View {
                                     }
                             }
                         } header: {
-                            ProgramHeader(title: section.title(plan), isHeader: section.isHeader)
+                            HStack(spacing: 4) {
+                                ProgramHeader(title: section.title(plan), isHeader: section.isHeader)
+                                // The service's own heading carries Refresh, as Choose Service… does outside Show Mode.
+                                if section.id == "top", !plan.isManual, model.settings.usesPlanningCenter {
+                                    Spacer(minLength: 4)
+                                    RefreshProgramButton()
+                                }
+                            }
                         }
                     }
                 }
@@ -69,6 +76,34 @@ struct ProgramSidebar: View {
         }
         // The date heads the program even when the first item is a header.
         return sections.enumerated().filter { $0.offset == 0 || $0.element.isHeader || !$0.element.items.isEmpty }.map(\.element)
+    }
+}
+
+/// Reads the loaded service from Planning Center again during the service. Only the program and
+/// the order of the cues can change; no cue's track does.
+private struct RefreshProgramButton: View {
+    @AppEnvironment private var model
+
+    var body: some View {
+        Button {
+            model.refreshLoadedService()
+        } label: {
+            if model.isSyncing {
+                ProgressView().controlSize(.small).frame(width: 16, height: 16)
+            } else {
+                Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(model.isSyncing || model.show.state.holdsHouseEngine || model.isLoadingService)
+        .help(help)
+        .accessibilityLabel("Refresh from Planning Center")
+    }
+
+    private var help: String {
+        if model.isSyncing { return model.claudeWorking ?? "Reading Planning Center" }
+        if model.show.state.holdsHouseEngine { return "Refresh from Planning Center once the cue is stopped" }
+        return "Refresh this service from Planning Center. Tracks stay as loaded; new, moved and removed items show here."
     }
 }
 

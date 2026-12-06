@@ -933,6 +933,30 @@ final class AppModel {
         }
     }
 
+    /// Refresh in Show Mode: reads only the loaded service, so the program follows changes made in
+    /// Planning Center during the service. Confirmed tracks stay on their items and nothing confirms
+    /// itself in Show Mode, so no cue's audio changes; added, removed and moved items reach the cue
+    /// list once nothing is engaged, with the pointer kept on the same cue.
+    func refreshLoadedService() {
+        guard settings.usesPlanningCenter, !isSyncing, !show.state.holdsHouseEngine, !isLoadingService,
+              let plan = loadedPlan, !plan.isManual else { return }
+        isSyncing = true
+        let planID = plan.id
+        Task {
+            defer { isSyncing = false }
+            let (fresh, notes) = await readService(plan.summary)
+            // Another service may have been loaded while Planning Center was read.
+            if let fresh, loadedPlanID == planID, let index = plans.firstIndex(where: { $0.id == planID }) {
+                plans[index] = plans[index].merging(fresh: fresh)
+                plans[index].redetect(memory: memory)
+                rank(planIndex: index)
+                markCuesChanged()
+                scheduleSave()
+            }
+            if !notes.isEmpty { alert = notes.joined(separator: " ") }
+        }
+    }
+
     /// Checks every line against its notes and the library: lines whose notes say tracks turn on,
     /// and strong matches confirm themselves.
     func rematchAllPlans() {
@@ -1104,13 +1128,15 @@ final class AppModel {
     }
 
     func rankAllPlans() {
-        for planIndex in plans.indices {
-            for cueIndex in plans[planIndex].cues.indices where plans[planIndex].cues[cueIndex].needsPlayback {
-                let cue = plans[planIndex].cues[cueIndex]
-                plans[planIndex].cues[cueIndex].candidates = Matcher.rank(cue: cue, tracks: library.playbackTracks, memory: memory)
-            }
-        }
+        for planIndex in plans.indices { rank(planIndex: planIndex) }
         autoConfirmStrongMatches()
+    }
+
+    private func rank(planIndex: Int) {
+        for cueIndex in plans[planIndex].cues.indices where plans[planIndex].cues[cueIndex].needsPlayback {
+            let cue = plans[planIndex].cues[cueIndex]
+            plans[planIndex].cues[cueIndex].candidates = Matcher.rank(cue: cue, tracks: library.playbackTracks, memory: memory)
+        }
     }
 
     /// Strong matches confirm themselves, outside Show Mode so a loaded service never changes mid-show.
