@@ -11,7 +11,8 @@ struct ProgramSidebar: View {
     var body: some View {
         let show = model.show
         // The cue the show is on: the one engaged, or else the one GO comes to next.
-        let current = show.activeCue?.id ?? show.pointedCue?.id
+        // A refresh can give the cue a new id before the show takes the new cue list.
+        let current = (show.activeCue?.id ?? show.pointedCue?.id).map { model.pendingCueRenames[$0] ?? $0 }
         ScrollViewReader { proxy in
             List {
                 if let plan = model.loadedPlan {
@@ -79,31 +80,27 @@ struct ProgramSidebar: View {
     }
 }
 
-/// Reads the loaded service from Planning Center again during the service. Only the program and
-/// the order of the cues can change; no cue's track does.
+/// Reads the loaded service from Planning Center again during the service. The program and the
+/// order of the cues can change; no cue's track does.
 private struct RefreshProgramButton: View {
     @AppEnvironment private var model
 
     var body: some View {
-        Button {
+        SyncIconButton(
+            isSyncing: model.isSyncing,
+            disabled: model.isSyncing || model.show.state.holdsHouseEngine || model.isLoadingService,
+            help: help, label: "Refresh from Planning Center"
+        ) {
             model.refreshLoadedService()
-        } label: {
-            if model.isSyncing {
-                ProgressView().controlSize(.small).frame(width: 16, height: 16)
-            } else {
-                Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
-            }
         }
-        .buttonStyle(.borderless)
-        .disabled(model.isSyncing || model.show.state.holdsHouseEngine || model.isLoadingService)
-        .help(help)
-        .accessibilityLabel("Refresh from Planning Center")
     }
 
     private var help: String {
         if model.isSyncing { return model.claudeWorking ?? "Reading Planning Center" }
-        if model.show.state.holdsHouseEngine { return "Refresh from Planning Center once the cue is stopped" }
-        return "Refresh this service from Planning Center. Tracks stay as loaded; new, moved and removed items show here."
+        if case .armed = model.show.state { return "Disarm to refresh from Planning Center" }
+        if model.show.state.holdsHouseEngine { return "Refresh from Planning Center once the cue has stopped" }
+        if model.isLoadingService { return "Refresh from Planning Center once the tracks have loaded" }
+        return "Refresh this service from Planning Center. Tracks stay as loaded; new and moved items show here, and items deleted there stay, marked."
     }
 }
 
@@ -149,6 +146,11 @@ private struct ProgramRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                }
+                if cue.removedInPCO {
+                    Label("Removed in Planning Center", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.armed)
                 }
             }
         }

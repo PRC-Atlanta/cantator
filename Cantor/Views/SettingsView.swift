@@ -318,7 +318,7 @@ private struct PlanningCenterSettings: View {
                     }
                 }
             } footer: {
-                if model.show.showMode { Text("Sync is off in Show Mode, because it can change the loaded cues. Refresh beside the service in the program reads just that service.") }
+                if model.show.showMode { Text("Sync is off in Show Mode, because it can add, drop and replace services. Refresh beside the service in the program reads just that service and keeps every loaded track.") }
             }
         }
         .formStyle(.grouped)

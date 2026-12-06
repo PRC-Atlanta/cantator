@@ -765,6 +765,36 @@ final class ShowControllerTests: XCTestCase {
         XCTAssertFalse(show.refresh(cues: []))
     }
 
+    func testRefreshFollowsRenamedCue() {
+        let show = controller(cues: [cue("a"), cue("b"), cue("c")])
+        show.movePointer(by: 1)
+        // Planning Center re-added b lower down, and an item now sits where b was.
+        var b = show.cues[1]
+        b.id = "b2"
+        XCTAssertTrue(show.refresh(cues: [show.cues[0], cue("new"), show.cues[2], b], renamed: ["b": "b2"]))
+        XCTAssertEqual(show.pointedCue?.id, "b2")
+    }
+
+    func testRefreshKeepsPositionThroughRename() {
+        let show = controller()
+        armAndGo(show)
+        house.render(seconds: 1)
+        loseDevice(show)
+        var a = show.cues[0]
+        a.id = "a2"
+        show.refresh(cues: [a, show.cues[1]], renamed: ["a": "a2"])
+        XCTAssertEqual(show.pointedCue?.id, "a2")
+        XCTAssertNotNil(show.resumeSec)
+    }
+
+    func testRefreshMovesPointerToNextRemainingCueWhenItsCueIsGone() {
+        let show = controller(cues: [cue("a"), cue("b"), cue("c")])
+        show.movePointer(by: 1)
+        // b is gone and an item arrived before a: the same index would now be a.
+        show.refresh(cues: [cue("new"), show.cues[0], show.cues[2]])
+        XCTAssertEqual(show.pointedCue?.id, "c")
+    }
+
     func testResumeIsVisibleAndDisarmClearsIt() {
         let show = controller()
         armAndGo(show)

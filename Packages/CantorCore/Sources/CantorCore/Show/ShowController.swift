@@ -115,18 +115,31 @@ public final class ShowController {
     }
 
     /// Applies edits to the same service, keeping the pointer. Returns false while a cue is engaged.
+    /// `renamed` maps old cue ids to the ids the same items have now (Planning Center re-added a
+    /// song), so the pointer and a kept position follow the song. When the pointed cue is gone, the
+    /// pointer goes to the next cue that is still there, never to whatever moved into its place.
     @discardableResult
-    public func refresh(cues: [ShowCue]) -> Bool {
+    public func refresh(cues: [ShowCue], renamed: [CueID: CueID] = [:]) -> Bool {
         guard !state.holdsHouseEngine else { return false }
-        let pointed = pointedCue?.id
+        let follow = { (id: CueID) in renamed[id] ?? id }
+        let oldCues = self.cues.map { cue in
+            var cue = cue
+            cue.id = follow(cue.id)
+            return cue
+        }
+        let pointed = pointedCue.map { follow($0.id) }
+        retained = Dictionary(retained.map { (follow($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         // A kept position only means something in the audio it was taken from.
         for cue in cues where retained[cue.id] != nil {
-            if let old = self.cues.first(where: { $0.id == cue.id }), Self.sameAudio(old, cue) { continue }
+            if let old = oldCues.first(where: { $0.id == cue.id }), Self.sameAudio(old, cue) { continue }
             retained[cue.id] = nil
         }
         retained = retained.filter { id, _ in cues.contains { $0.id == id } }
+        let after = oldCues.indices.contains(nextIndex) ? oldCues[(nextIndex + 1)...].map(\.id) : []
         self.cues = cues
-        nextIndex = cues.firstIndex { $0.id == pointed } ?? min(nextIndex, max(cues.count - 1, 0))
+        nextIndex = cues.firstIndex { $0.id == pointed }
+            ?? after.lazy.compactMap { id in cues.firstIndex { $0.id == id } }.first
+            ?? min(nextIndex, max(cues.count - 1, 0))
         return true
     }
 

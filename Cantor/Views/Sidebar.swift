@@ -283,24 +283,42 @@ private struct PinnedSidebarList<Content: View>: View {
     }
 }
 
-/// Sync Now from the sidebar. Reads the service types checked in Settings.
-private struct UpdateServicesButton: View {
-    @AppEnvironment private var model
+/// The small Planning Center refresh arrow, a spinner while Planning Center is read. Used beside
+/// Choose Service… and, in Show Mode, beside the service in the program.
+struct SyncIconButton: View {
+    let isSyncing: Bool
+    let disabled: Bool
+    let help: String
+    let label: String
+    let action: () -> Void
 
     var body: some View {
-        Button {
-            model.refreshPlans()
-        } label: {
-            if model.isSyncing {
+        Button(action: action) {
+            if isSyncing {
                 ProgressView().controlSize(.small).frame(width: 16, height: 16)
             } else {
                 Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
             }
         }
         .buttonStyle(.borderless)
-        .disabled(model.isSyncing || model.show.showMode || model.show.state.holdsHouseEngine || model.isLoadingService)
+        .disabled(disabled)
         .help(help)
-        .accessibilityLabel("Update Services")
+        .accessibilityLabel(label)
+    }
+}
+
+/// Sync Now from the sidebar. Reads the service types checked in Settings.
+private struct UpdateServicesButton: View {
+    @AppEnvironment private var model
+
+    var body: some View {
+        SyncIconButton(
+            isSyncing: model.isSyncing,
+            disabled: model.isSyncing || model.show.showMode || model.show.state.holdsHouseEngine || model.isLoadingService,
+            help: help, label: "Update Services"
+        ) {
+            model.refreshPlans()
+        }
     }
 
     private var help: String {

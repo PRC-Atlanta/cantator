@@ -124,6 +124,10 @@ final class AppModel {
     @ObservationIgnored private var playNowRequest: UUID?
     @ObservationIgnored private var failedAnalysis = Set<UUID>()
     @ObservationIgnored private var cuesNeedRefresh = false
+    /// Cues a refresh in Show Mode moved to new ids (Planning Center re-added the song), old id to
+    /// new, until the show takes the new cue list. The program uses it to keep marking the cue the
+    /// show is on, and the show to keep its pointer on the same song.
+    private(set) var pendingCueRenames: [CueID: CueID] = [:]
     /// A Load Service finished while a Play Now held the house, so the show takes the cues once idle.
     @ObservationIgnored private var showLoadPending = false
     @ObservationIgnored private var tickCount = 0
@@ -247,6 +251,7 @@ final class AppModel {
         if showLoadPending, loadedPlanID != nil, show.load(cues: showCues()) {
             showLoadPending = false
             cuesNeedRefresh = false
+            pendingCueRenames = [:]
         }
         if cuesNeedRefresh, !showLoadPending { refreshLoadedCues() }
         if !show.state.holdsHouseEngine {
@@ -909,7 +914,10 @@ final class AppModel {
                 return
             }
             if let fresh {
+                let loadedBefore = loadedPlan
                 plans = ServicePlan.applySync(existing: plans, fresh: fresh, loadedID: loadedPlanID)
+                // The pointer follows a loaded song Planning Center re-added, as in Show Mode.
+                if let loadedBefore, let loadedAfter = loadedPlan { noteCueRenames(from: loadedBefore, to: loadedAfter) }
                 noteServiceTypes(fresh.map { ($0.serviceTypeID, $0.serviceTypeName) })
                 let failed = fresh.filter(\.syncFailed).count
                 if failed > 0 {
@@ -934,9 +942,10 @@ final class AppModel {
     }
 
     /// Refresh in Show Mode: reads only the loaded service, so the program follows changes made in
-    /// Planning Center during the service. Confirmed tracks stay on their items and nothing confirms
-    /// itself in Show Mode, so no cue's audio changes; added, removed and moved items reach the cue
-    /// list once nothing is engaged, with the pointer kept on the same cue.
+    /// Planning Center during the service. Confirmed tracks stay on their items, and an item deleted
+    /// there keeps its track and stays, marked removed. Nothing confirms itself and nothing is decoded
+    /// in Show Mode, so no cue's audio changes. The cue list takes the new order once nothing is
+    /// engaged, with the pointer on the same song even when Planning Center gave it a new item.
     func refreshLoadedService() {
         guard settings.usesPlanningCenter, !isSyncing, !show.state.holdsHouseEngine, !isLoadingService,
               let plan = loadedPlan, !plan.isManual else { return }
@@ -944,17 +953,47 @@ final class AppModel {
         let planID = plan.id
         Task {
             defer { isSyncing = false }
-            let (fresh, notes) = await readService(plan.summary)
-            // Another service may have been loaded while Planning Center was read.
-            if let fresh, loadedPlanID == planID, let index = plans.firstIndex(where: { $0.id == planID }) {
-                plans[index] = plans[index].merging(fresh: fresh)
-                plans[index].redetect(memory: memory)
-                rank(planIndex: index)
-                markCuesChanged()
-                scheduleSave()
+            let (fresh, readNotes) = await readService(plan.summary)
+            var notes = readNotes
+            if let fresh {
+                if loadedPlanID == planID, let index = plans.firstIndex(where: { $0.id == planID }) {
+                    let before = plans[index]
+                    plans[index] = before.merging(fresh: fresh)
+                    plans[index].redetect(memory: memory)
+                    rank(planIndex: index)
+                    noteCueRenames(from: before, to: plans[index])
+                    if show.showMode || show.state.holdsHouseEngine {
+                        cuesNeedRefresh = true
+                    } else {
+                        // Show Mode was left while Planning Center was read: as after any refresh.
+                        autoConfirmStrongMatches()
+                        markCuesChanged()
+                    }
+                    scheduleSave()
+                } else {
+                    notes.append(loadedPlanID == nil
+                        ? "The service was unloaded while Planning Center was read, so nothing was changed."
+                        : "Another service was loaded while Planning Center was read, so nothing was changed.")
+                }
             }
             if !notes.isEmpty { alert = notes.joined(separator: " ") }
         }
+    }
+
+    /// A confirmed item Planning Center deleted and added again comes back under the new item's id
+    /// with its track (`ServicePlan.merging`). The show still knows it by the old id.
+    private func noteCueRenames(from before: ServicePlan, to after: ServicePlan) {
+        let oldIDs = Set(before.cues.map(\.id))
+        let newIDs = Set(after.cues.map(\.id))
+        let arrivals = after.cues.filter { !oldIDs.contains($0.id) && $0.trackID != nil }
+        var renames: [CueID: CueID] = [:]
+        for gone in before.cues where !gone.isManual && !newIDs.contains(gone.id) {
+            let claims = arrivals.filter { $0.trackID == gone.trackID }
+            if claims.count == 1, let claim = claims.first { renames[gone.id] = claim.id }
+        }
+        guard !renames.isEmpty else { return }
+        // Two refreshes before the show catches up: follow a cue through both.
+        pendingCueRenames = pendingCueRenames.mapValues { renames[$0] ?? $0 }.merging(renames) { kept, _ in kept }
     }
 
     /// Checks every line against its notes and the library: lines whose notes say tracks turn on,
@@ -1604,6 +1643,7 @@ final class AppModel {
             resident = decoded.0
             loadedPlanID = planID
             showLoadPending = !show.load(cues: showCues())
+            pendingCueRenames = [:]
             sleepGuard.engage()
             syncSoundGuard()
             if !decoded.1.isEmpty { alert = decoded.1.joined(separator: "\n") }
@@ -1675,13 +1715,17 @@ final class AppModel {
 
     /// Show must play what the operator last saved. Edits wait until no cue is engaged.
     private func refreshLoadedCues() {
-        if show.refresh(cues: showCues()) { cuesNeedRefresh = false }
+        if show.refresh(cues: showCues(), renamed: pendingCueRenames) {
+            cuesNeedRefresh = false
+            pendingCueRenames = [:]
+        }
     }
 
     func unloadService() {
         guard !show.state.holdsHouseEngine, !isLoadingService else { return }
         show.setShowMode(false)
         show.load(cues: [])
+        pendingCueRenames = [:]
         showLoadPending = false
         resident = [:]
         loadedPlanID = nil
