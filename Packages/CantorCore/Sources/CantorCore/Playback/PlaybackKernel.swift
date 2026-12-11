@@ -62,12 +62,13 @@ public final class PlaybackKernel: @unchecked Sendable {
         case panic(frames: Int)
         case stop
         case seek(frame: Int)
+        case jump(frame: Int)
         case setEnd(frame: Int)
         case setEQ(EQCoefficients)
     }
 
     private enum RampKind { case up, down }
-    private enum RampAction { case none, pause, finish }
+    private enum RampAction { case none, pause, finish, jump }
 
     private static let ringCapacity = 32
 
@@ -121,6 +122,10 @@ public final class PlaybackKernel: @unchecked Sendable {
     private var rampPosition = 0
     private var rampLength = 0
     private var rampAction = RampAction.none
+    /// Where a practice jump lands once its declick has brought the sound down.
+    private var jumpTarget = 0
+    /// A jump and a Hold came together: the Hold wins, and the pause lands on the jump's target.
+    private var jumpAfterPause = false
     // The rise at each GO, multiplied with the envelope so a run that starts inside its end fade
     // is still heard.
     private var entryActive = false
@@ -203,6 +208,9 @@ public final class PlaybackKernel: @unchecked Sendable {
     public func panic(seconds: Double) { post(.panic(frames: Int(seconds * buffer.sampleRate))) }
     public func stop() { post(.stop) }
     public func seek(toFrame frame: Int) { post(.seek(frame: frame)) }
+    /// Practice: moves to `frame` even while sounding. The sound dips over a declick, moves, and
+    /// rises over another, so the house never hears a click. Ignored once F or panic is ending the cue.
+    public func jump(toFrame frame: Int) { post(.jump(frame: frame)) }
     public func setEnd(toFrame frame: Int) { post(.setEnd(frame: frame)) }
     /// Changes the EQ while playing. Used by preview, so the operator hears edits as they make them.
     public func setEQ(_ eq: EQCoefficients) { post(.setEQ(eq)) }
@@ -325,6 +333,7 @@ public final class PlaybackKernel: @unchecked Sendable {
 
         case .hold:
             guard playing, !isFadingOut else { return }
+            jumpAfterPause = rampActive && rampAction == .jump
             foldEntry()
             beginRamp(.down, length: declickFrames, action: .pause)
 
@@ -359,10 +368,27 @@ public final class PlaybackKernel: @unchecked Sendable {
 
         case .seek(let frame):
             guard !playing else { return }
-            position = min(max(frame, 0), max(endFrame - 1, 0))
-            clearEQState()
-            eqFadeRemaining = 0
-            eqOutput = eqOutputTarget
+            land(at: frame)
+
+        case .jump(let frame):
+            guard !isStopping else { return }
+            guard playing else {
+                land(at: frame)
+                return
+            }
+            jumpTarget = frame
+            // A second jump inside the first one's dip only changes where it lands.
+            if rampActive, rampAction == .jump { return }
+            // Hold is already bringing it down: stay held, at the new place.
+            if rampActive, rampAction == .pause {
+                jumpAfterPause = true
+                return
+            }
+            foldEntry()
+            // Out of an automatic end fade too: after the jump the render loop starts it again
+            // where the new position needs it.
+            isFadingOut = false
+            beginRamp(.down, length: max(min(declickFrames, endFrame - position - 1), 1), action: .jump)
 
         case .setEnd(let frame):
             // F and panic are the operator ending the cue. A nudge never undoes them.
@@ -424,6 +450,14 @@ public final class PlaybackKernel: @unchecked Sendable {
         right = Float(r)
     }
 
+    /// Moves the position while nothing is sounding, with the filters starting fresh.
+    private func land(at frame: Int) {
+        position = min(max(frame, 0), max(endFrame - 1, 0))
+        clearEQState()
+        eqFadeRemaining = 0
+        eqOutput = eqOutputTarget
+    }
+
     private func clearEQState() {
         eqState.update(repeating: 0, count: EQCoefficients.capacity * 4)
     }
@@ -474,7 +508,12 @@ public final class PlaybackKernel: @unchecked Sendable {
         case .pause:
             playing = false
             entryActive = false
+            if jumpAfterPause { land(at: jumpTarget) }
+            jumpAfterPause = false
         case .finish: finishNow()
+        case .jump:
+            land(at: jumpTarget)
+            beginRamp(.up, length: declickFrames, action: .none)
         }
     }
 

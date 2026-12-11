@@ -54,6 +54,9 @@ public final class ShowController {
     public private(set) var peakRight: Float = 0
     public private(set) var armedSince: Date?
     public private(set) var notice: String?
+    /// Practice: a click on the waveform moves the engaged cue there, even while it sounds. Off
+    /// for a service, where a stray click must never move the song. Loading a service turns it off.
+    public var practiceMode = false
 
     public var routing = OutputRouting()
     public var panicFadeSec = 1.5
@@ -111,6 +114,7 @@ public final class ShowController {
         self.cues = cues
         nextIndex = 0
         retained = [:]
+        practiceMode = false
         return true
     }
 
@@ -363,6 +367,25 @@ public final class ShowController {
         kernel.seek(toFrame: target)
         positionSec = Double(target) / rate
         log?.record("marker", cue: track.title)
+    }
+
+    /// Practice only: moves the engaged cue to `seconds`, between its start and its end. While it
+    /// sounds it carries on from there; armed or held, GO plays from there. Never after F or panic.
+    public func seek(toSec seconds: Double) {
+        guard practiceMode, !stopping else { return }
+        switch state {
+        case .armed, .held, .live, .fading: break
+        default: return
+        }
+        guard let track = activeCue?.track, let kernel else { return }
+        let rate = kernel.buffer.sampleRate
+        let declick = PlaybackKernel.declickFrames(sampleRate: rate)
+        let target = max(Int(seconds * rate), Int(track.startSec * rate), 0)
+        // A click at or past the end would only end the cue.
+        guard target < runEndFrame - 2 * declick else { return }
+        kernel.jump(toFrame: target)
+        positionSec = Double(target) / rate
+        log?.record("seek", cue: track.title)
     }
 
     /// Moves the end and saves it with the track, so the next time the track plays it ends there

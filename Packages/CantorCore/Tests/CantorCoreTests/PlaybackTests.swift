@@ -332,6 +332,60 @@ final class PlaybackKernelTests: XCTestCase {
         XCTAssertGreaterThan(k.positionFrames, here)
     }
 
+    func testJumpWhilePlayingMovesWithoutAClick() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.jump(toFrame: 5 * 48_000)
+        let out = render(k, seconds: 0.1)
+        XCTAssertGreaterThan(k.positionFrames, 5 * 48_000)
+        XCTAssertEqual(k.phase, .playing)
+        XCTAssertLessThan(out.min() ?? 1, 0.01, "the sound dips to silence at the jump")
+        XCTAssertEqual(out.last!, 1, accuracy: 1e-4, "and is back at full after it")
+        let steps = zip(out, out.dropFirst()).map { abs($0 - $1) }
+        XCTAssertLessThan(steps.max() ?? 1, 0.05, "no step big enough to click")
+    }
+
+    func testJumpOutOfTheEndFadePlaysAtFullAgain() {
+        let k = kernel(seconds: 10, fade: 3)
+        k.play()
+        _ = render(k, seconds: 8)
+        XCTAssertEqual(k.phase, .fading)
+        k.jump(toFrame: 48_000)
+        let out = render(k, seconds: 0.2)
+        XCTAssertEqual(k.phase, .playing)
+        XCTAssertEqual(out.last!, 1, accuracy: 1e-4)
+    }
+
+    func testJumpIsIgnoredOnceFadeOrPanicIsEndingTheCue() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.fade(seconds: 2)
+        _ = render(k, seconds: 0.1)
+        k.jump(toFrame: 5 * 48_000)
+        _ = render(k, seconds: 0.1)
+        XCTAssertLessThan(k.positionFrames, 2 * 48_000)
+    }
+
+    func testJumpTogetherWithHoldStaysHeldAtTheNewPlace() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.hold()
+        k.jump(toFrame: 5 * 48_000)
+        _ = render(k, seconds: 0.1)
+        XCTAssertEqual(k.phase, .paused)
+        XCTAssertEqual(k.positionFrames, 5 * 48_000)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.jump(toFrame: 7 * 48_000)
+        k.hold()
+        _ = render(k, seconds: 0.1)
+        XCTAssertEqual(k.phase, .paused)
+        XCTAssertEqual(k.positionFrames, 7 * 48_000)
+    }
+
     func testEndNudgeMovesFadeLanding() {
         let k = kernel(seconds: 10, end: 5, fade: 1)
         k.play()
@@ -717,6 +771,61 @@ final class ShowControllerTests: XCTestCase {
         house.render(seconds: 0.1)
         show.tick()
         XCTAssertGreaterThan(show.positionSec, here)
+    }
+
+    func testSeekOnlyInPracticeMode() {
+        let show = controller()
+        armAndGo(show)
+        house.render(seconds: 0.5)
+        show.seek(toSec: 6)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertLessThan(show.positionSec, 1, "a service never jumps on a click")
+
+        show.practiceMode = true
+        show.seek(toSec: 6)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertEqual(show.positionSec, 6.1, accuracy: 0.05)
+        XCTAssertEqual(show.state, .live("a"))
+
+        show.hold()
+        house.render(seconds: 0.1)
+        show.seek(toSec: 2)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertEqual(show.state, .held("a"), "held stays silent: GO plays from the new place")
+        XCTAssertEqual(show.positionSec, 2, accuracy: 0.01)
+
+        show.seek(toSec: 60)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertEqual(show.positionSec, 2, accuracy: 0.01, "past the end is ignored")
+    }
+
+    func testSeekOutOfTheEndFadeGoesBackToLive() {
+        let show = controller()
+        armAndGo(show)
+        show.practiceMode = true
+        house.render(seconds: 8)
+        show.tick()
+        XCTAssertEqual(show.state, .fading("a"))
+        show.seek(toSec: 1)
+        house.render(seconds: 0.2)
+        show.tick()
+        XCTAssertEqual(show.state, .live("a"))
+        show.fadeOut()
+        show.seek(toSec: 5)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertLessThan(show.positionSec, 2, "F is the operator ending the cue")
+    }
+
+    func testLoadingAServiceTurnsPracticeOff() {
+        let show = controller()
+        show.practiceMode = true
+        show.load(cues: [cue("c")])
+        XCTAssertFalse(show.practiceMode)
     }
 
     func testHoldRefusedDuringAutomaticFade() {

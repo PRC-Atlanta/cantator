@@ -14,6 +14,10 @@ struct ShowView: View {
         .background(Theme.showBackground)
         .navigationTitle(model.loadedPlan.map { $0.dates.isEmpty ? $0.title : $0.dates } ?? "Show")
         .toolbar {
+            // In the middle of the toolbar, well clear of Show Mode, so neither is pressed for the other.
+            ToolbarItem(placement: .principal) {
+                PracticeButton(inToolbar: true)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 Toggle(isOn: Binding(get: { show.showMode }, set: { show.setShowMode($0) })) {
                     Label("Show Mode", systemImage: show.showMode ? "lock.fill" : "lock.open")
@@ -252,6 +256,31 @@ private struct CurrentCuePanel: View {
     static func remaining(_ track: Track, show: ShowController) -> Double {
         if show.state.holdsHouseEngine { return show.remainingSec }
         return (track.endSec ?? track.durationSec) - track.startSec
+    }
+}
+
+/// Red, and filled while on. Practice lets a click on the waveform move the engaged song, on top
+/// of every normal control. Shared with the Simple Show view.
+struct PracticeButton: View {
+    @AppEnvironment private var model
+    var inToolbar = false
+
+    var body: some View {
+        let show = model.show
+        Toggle(isOn: Binding(get: { show.practiceMode }, set: { show.practiceMode = $0 })) {
+            Label(show.practiceMode ? "Practice On" : "Practice", systemImage: "figure.walk.motion")
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: inToolbar ? 13 : 14, weight: .semibold))
+                .padding(.horizontal, 4)
+        }
+        .toggleStyle(.button)
+        .buttonStyle(.borderedProminent)
+        .controlSize(inToolbar ? .regular : .large)
+        .tint(Theme.danger)
+        .focusable(false)
+        .help(show.practiceMode
+            ? "Practice is on: click anywhere on the waveform to play from there. Loading a service turns it off."
+            : "For rehearsals: click anywhere on the waveform to move an armed or playing song there")
     }
 }
 
@@ -506,6 +535,29 @@ private struct ShowWaveform: View {
                         .frame(width: 2)
                         .offset(x: geometry.size.width * CGFloat(show.positionSec / track.durationSec))
                 }
+                if live, show.practiceMode, track.durationSec > 0 {
+                    // Practice: a click anywhere moves the song there. Held or armed, GO plays from it.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .pointerStyle(.link)
+                        .gesture(SpatialTapGesture().onEnded { tap in
+                            guard geometry.size.width > 0 else { return }
+                            show.seek(toSec: Double(tap.location.x / geometry.size.width) * track.durationSec)
+                        })
+                        .help("Click to play from here")
+                }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if show.practiceMode {
+                Text(live ? "PRACTICE · CLICK TO JUMP" : "PRACTICE · ARM, THEN CLICK TO JUMP")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Theme.danger))
+                    .padding(6)
+                    .allowsHitTesting(false)
             }
         }
     }

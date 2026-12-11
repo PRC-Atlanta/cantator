@@ -208,14 +208,22 @@ private struct SimpleSongCard: View {
                     }
                     if engaged, track.durationSec > 0 {
                         // Where the song is, in the state's color.
+                        // In Practice the bar is taller and a click on it moves the song there.
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.primary.opacity(0.12))
                                 Capsule().fill(style.color ?? .primary)
                                     .frame(width: geometry.size.width * CGFloat(min(max(show.positionSec / track.durationSec, 0), 1)))
                             }
+                            .contentShape(Rectangle())
+                            .gesture(SpatialTapGesture().onEnded { tap in
+                                guard show.practiceMode, geometry.size.width > 0 else { return }
+                                show.seek(toSec: Double(tap.location.x / geometry.size.width) * track.durationSec)
+                            })
+                            .pointerStyle(show.practiceMode ? .link : .default)
                         }
-                        .frame(height: 8)
+                        .frame(height: show.practiceMode ? 28 : 8)
+                        .help(show.practiceMode ? "Click to play from here" : "")
                     } else if !track.isLocal {
                         Label(track.hasCloudOnlyCopy ? "Not downloaded to this Mac yet, so it cannot be armed." : "The file is missing, so it cannot be armed.", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.armed)
@@ -273,6 +281,8 @@ private struct SimpleTransportBar: View {
                     Text(hint).font(.system(size: 14)).foregroundStyle(.secondary)
                 }
                 Spacer()
+                // On the notice line, so the big buttons keep their room in a narrow window.
+                PracticeButton()
             }
             .frame(minHeight: 20)
             HStack(alignment: .bottom, spacing: 12) {
