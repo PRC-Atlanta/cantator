@@ -8,6 +8,7 @@ struct LibraryView: View {
     let filter: LibraryFilter
     @State private var selection: Set<UUID> = []
     @State private var search = ""
+    @FocusState private var searching: Bool
     @State private var sortOrder = [KeyPathComparator(\Track.title)]
 
     static func needsAttention(_ track: Track) -> Bool {
@@ -25,14 +26,55 @@ struct LibraryView: View {
             let ids = Set(model.library.duplicateGroups.flatMap(\.trackIDs))
             result = result.filter { ids.contains($0.id) }
         }
-        if !search.isEmpty {
-            let query = search.lowercased()
-            result = result.filter { $0.title.lowercased().contains(query) || $0.primaryFilename.lowercased().contains(query) }
+        // Every typed word must be in the title or a filename, ignoring case and accents, so
+        // "chiar vale" finds "Chiar și acolo în vale.mp3".
+        let words = search.split(separator: " ").map(String.init)
+        if !words.isEmpty {
+            result = result.filter { track in
+                words.allSatisfy { word in
+                    track.title.localizedStandardContains(word) || track.files.contains { $0.filename.localizedStandardContains(word) }
+                }
+            }
         }
         return result.sorted(using: sortOrder)
     }
 
+    /// Always in view above the list, whichever library list is chosen. In the toolbar the field
+    /// folded away behind the track actions.
+    private var searchBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search titles and file names", text: $search)
+                    .textFieldStyle(.plain)
+                    .focused($searching)
+                    // Return ends the search, so the next keys reach the list and the transport.
+                    .onSubmit { searching = false }
+                    .onExitCommand {
+                        if search.isEmpty { searching = false } else { search = "" }
+                    }
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .help("Clear the search")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            Divider()
+        }
+        .background(.bar)
+        // Command-F, as the toolbar field had.
+        .background {
+            Button("Search") { searching = true }.keyboardShortcut("f").hidden()
+        }
+    }
+
     var body: some View {
+        let tracks = tracks
         Table(of: Track.self, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Title", value: \.title) { track in
                 Text(track.title).lineLimit(1)
@@ -87,7 +129,15 @@ struct LibraryView: View {
             AddToServiceMenu(trackIDs: inTableOrder(ids))
         }
         .onDeleteCommand { exclude(selection) }
-        .searchable(text: $search, placement: .toolbar, prompt: "Search")
+        .overlay {
+            if tracks.isEmpty, !search.isEmpty {
+                ContentUnavailableView(
+                    "No Matches", systemImage: "magnifyingglass",
+                    description: Text("No title or file name in this list contains “\(search)”.")
+                )
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { searchBar }
         .inspector(isPresented: .constant(true)) {
             Group {
                 if selection.count == 1, let id = selection.first, let track = model.library.track(id: id) {
@@ -108,6 +158,8 @@ struct LibraryView: View {
         .navigationSubtitle(subtitle)
         // Leaving a list clears what was selected in it, so actions never reach hidden tracks.
         .onChange(of: filter) { selection = [] }
+        // A search can hide selected tracks too.
+        .onChange(of: search) { selection.formIntersection(Set(tracks.map(\.id))) }
         .onChange(of: selection) { model.preparePlayNow(selectedTrack) }
         .toolbar {
             ToolbarItem {
