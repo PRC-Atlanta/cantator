@@ -8,7 +8,9 @@ struct LibraryView: View {
     let filter: LibraryFilter
     @State private var selection: Set<UUID> = []
     @State private var search = ""
-    @FocusState private var searching: Bool
+    @FocusState private var focus: Focus?
+
+    private enum Focus { case search, list }
     @State private var sortOrder = [KeyPathComparator(\Track.title)]
 
     static func needsAttention(_ track: Track) -> Bool {
@@ -47,11 +49,11 @@ struct LibraryView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search titles and file names", text: $search)
                     .textFieldStyle(.plain)
-                    .focused($searching)
-                    // Return ends the search, so the next keys reach the list and the transport.
-                    .onSubmit { searching = false }
+                    .focused($focus, equals: .search)
+                    // Return ends the search and hands the keys to the list, so the arrows move through what was found.
+                    .onSubmit { focus = .list }
                     .onExitCommand {
-                        if search.isEmpty { searching = false } else { search = "" }
+                        if search.isEmpty { focus = .list } else { search = "" }
                     }
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
@@ -67,9 +69,14 @@ struct LibraryView: View {
             Divider()
         }
         .background(.bar)
-        // Command-F, as the toolbar field had.
+        // Command-F, as the toolbar field had. Invisible rather than hidden: a hidden button's
+        // shortcut does not always fire.
         .background {
-            Button("Search") { searching = true }.keyboardShortcut("f").hidden()
+            Button("Search") { focus = .search }
+                .keyboardShortcut("f")
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -130,13 +137,14 @@ struct LibraryView: View {
         }
         .onDeleteCommand { exclude(selection) }
         .overlay {
-            if tracks.isEmpty, !search.isEmpty {
+            if tracks.isEmpty, !search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ContentUnavailableView(
                     "No Matches", systemImage: "magnifyingglass",
                     description: Text("No title or file name in this list contains “\(search)”.")
                 )
             }
         }
+        .focused($focus, equals: .list)
         .safeAreaInset(edge: .top, spacing: 0) { searchBar }
         .inspector(isPresented: .constant(true)) {
             Group {

@@ -386,6 +386,122 @@ final class PlaybackKernelTests: XCTestCase {
         XCTAssertEqual(k.positionFrames, 7 * 48_000)
     }
 
+    /// A rising ramp as the audio, so a move at any level above silence shows as a step.
+    private func rampKernel(seconds: Double = 10, fade: Double = 3) -> PlaybackKernel {
+        let frames = Int(seconds * rate)
+        let samples = (0..<frames).map { 0.2 + 0.8 * Float($0) / Float(frames) }
+        return PlaybackKernel(buffer: PCMBuffer(left: samples, right: samples, sampleRate: rate), parameters: PlaybackParameters(
+            startFrame: 0, endFrame: frames, fadeOutFrames: Int(fade * rate), fadeInFrames: 0, gainLinear: 1
+        ))
+    }
+
+    private func biggestJumpStep(_ out: [Float]) -> Float {
+        zip(out, out.dropFirst()).map { abs($0 - $1) }.max() ?? 0
+    }
+
+    func testJumpMovesOnlyAtSilenceAtEveryBlockSize() {
+        for block in [32, 64, 512, 1024] {
+            let k = rampKernel()
+            k.play()
+            _ = render(k, seconds: 1, block: block)
+            k.jump(toFrame: 6 * 48_000)
+            let out = render(k, seconds: 0.1, block: block)
+            XCTAssertLessThan(biggestJumpStep(out), 0.05, "block \(block)")
+            XCTAssertGreaterThan(out.last!, 0.65, "playing the new place at full, block \(block)")
+        }
+    }
+
+    func testJumpIsIgnoredAfterPanic() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.panic(seconds: 1)
+        _ = render(k, seconds: 0.1)
+        k.jump(toFrame: 5 * 48_000)
+        _ = render(k, seconds: 0.1)
+        XCTAssertLessThan(k.positionFrames, 2 * 48_000)
+    }
+
+    func testFadeCancelsAJumpInTheSameBuffer() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.jump(toFrame: 5 * 48_000)
+        k.fade(seconds: 0.5)
+        _ = render(k, seconds: 1)
+        XCTAssertEqual(k.phase, .finished)
+        XCTAssertLessThan(k.positionFrames, 2 * 48_000)
+    }
+
+    func testTwoJumpsInOneDipLandOnTheSecond() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.jump(toFrame: 5 * 48_000)
+        k.jump(toFrame: 7 * 48_000)
+        _ = render(k, seconds: 0.05)
+        XCTAssertGreaterThanOrEqual(k.positionFrames, 7 * 48_000)
+    }
+
+    func testJumpWhilePausedMovesAtOnce() {
+        let k = kernel(seconds: 10)
+        k.jump(toFrame: 3 * 48_000)
+        _ = render(k, seconds: 0.01)
+        XCTAssertEqual(k.positionFrames, 3 * 48_000)
+        XCTAssertEqual(k.phase, .paused)
+    }
+
+    func testJumpIntoTheEndFadeFadesFromFullToTheEnd() {
+        let k = kernel(seconds: 10, fade: 3)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.jump(toFrame: 8 * 48_000)
+        let out = render(k, seconds: 2.5)
+        XCTAssertEqual(k.phase, .finished)
+        XCTAssertGreaterThan(out.max() ?? 0, 0.9)
+        XCTAssertLessThan(biggestJumpStep(out), 0.05)
+    }
+
+    func testEndMovedTogetherWithAJumpLeavesRoomToLand() {
+        for block in [32, 512] {
+            // The end pulled in to just past the jump's target, before or after the jump was asked for.
+            for endFirst in [true, false] {
+                let k = rampKernel()
+                k.play()
+                _ = render(k, seconds: 1, block: block)
+                if endFirst { k.setEnd(toFrame: 5 * 48_000 + 10) }
+                k.jump(toFrame: 5 * 48_000)
+                if !endFirst { k.setEnd(toFrame: 5 * 48_000 + 10) }
+                let out = render(k, seconds: 0.2, block: block)
+                XCTAssertLessThan(biggestJumpStep(out), 0.05, "block \(block), end first \(endFirst)")
+            }
+        }
+    }
+
+    func testEndNudgeDuringTheRiseAfterAJumpDoesNotSlowIt() {
+        let k = kernel(seconds: 10)
+        k.play()
+        _ = render(k, seconds: 1, block: 32)
+        k.jump(toFrame: 2 * 48_000)
+        // Into the rise: the dip is 240 frames, the rise the next 240.
+        _ = render(k, seconds: 0.007, block: 32)
+        k.setEnd(toFrame: 9 * 48_000)
+        let out = render(k, seconds: 0.02, block: 32)
+        XCTAssertEqual(out.last!, 1, accuracy: 1e-4, "back at full within the declick, not the quarter second of a recovery")
+    }
+
+    func testHoldInAJumpDipNearTheEndStillHolds() {
+        let k = kernel(seconds: 10, fade: 0)
+        k.play()
+        _ = render(k, seconds: 1)
+        k.setEnd(toFrame: 48_000 + 400)
+        k.jump(toFrame: 5 * 48_000)
+        k.hold()
+        k.hold()
+        _ = render(k, seconds: 0.1)
+        XCTAssertEqual(k.phase, .paused)
+    }
+
     func testEndNudgeMovesFadeLanding() {
         let k = kernel(seconds: 10, end: 5, fade: 1)
         k.play()
@@ -819,6 +935,61 @@ final class ShowControllerTests: XCTestCase {
         house.render(seconds: 0.1)
         show.tick()
         XCTAssertLessThan(show.positionSec, 2, "F is the operator ending the cue")
+    }
+
+    func testShowModeTurnsPracticeOffUntilAskedForAgain() {
+        let show = controller()
+        show.practiceMode = true
+        show.setShowMode(true)
+        XCTAssertFalse(show.practiceMode, "a service never starts with Practice left on")
+        show.practiceMode = true
+        XCTAssertNil(show.arm())
+        time += 1
+        show.go()
+        house.render(seconds: 0.5)
+        show.seek(toSec: 6)
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertEqual(show.positionSec, 6.1, accuracy: 0.05, "turned on again in Show Mode, it works")
+    }
+
+    func testSeekWhileArmedMovesAndGoPlaysFromThere() {
+        let show = controller()
+        show.practiceMode = true
+        XCTAssertNil(show.arm())
+        show.seek(toSec: 3)
+        XCTAssertEqual(show.state, .armed("a"))
+        time += 1
+        show.go()
+        house.render(seconds: 0.1)
+        show.tick()
+        XCTAssertEqual(show.positionSec, 3.1, accuracy: 0.05)
+    }
+
+    func testEndNudgeRightAfterASeekStaysPastWhereItLands() {
+        let show = controller()
+        armAndGo(show)
+        show.practiceMode = true
+        house.render(seconds: 0.5)
+        show.seek(toSec: 6)
+        // Before the house renders again: the kernel still reports the old position.
+        show.nudgeEnd(seconds: -9)
+        XCTAssertGreaterThan(show.cues[0].track?.endSec ?? 0, 6, "the saved end never lands before the place just clicked")
+        house.render(seconds: 0.5)
+        show.tick()
+        XCTAssertEqual(show.state, .idle, "and the cue lands, fades the little that is left and ends")
+    }
+
+    func testDeviceLostRightAfterASeekKeepsTheClickedPlace() {
+        let show = controller()
+        armAndGo(show)
+        show.practiceMode = true
+        house.render(seconds: 0.5)
+        show.hold()
+        house.render(seconds: 0.1)
+        show.seek(toSec: 4)
+        show.deviceLost()
+        XCTAssertEqual(show.resumeSec ?? 0, 4, accuracy: 0.01)
     }
 
     func testLoadingAServiceTurnsPracticeOff() {

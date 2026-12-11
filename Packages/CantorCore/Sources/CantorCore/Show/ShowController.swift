@@ -75,6 +75,9 @@ public final class ShowController {
     @ObservationIgnored private var runEndFrame = 0
     /// F or panic was sent. The operator is ending the cue, so no nudge or resume may bring it back.
     @ObservationIgnored private var stopping = false
+    /// Where a practice click sent the cue, until the render thread reports it there. The kernel's
+    /// own position is a buffer behind, and never catches up if the device has stopped.
+    @ObservationIgnored private var seekingTo: Int?
     /// When the last cue finished. A `[` or `]` meant for a cue that has just ended must not land on
     /// the next one, which the pointer has moved to.
     @ObservationIgnored private var releasedAt: TimeInterval?
@@ -166,6 +169,9 @@ public final class ShowController {
             return false
         }
         showMode = enabled
+        // Show Mode is for the service, where a stray click must never move the song. Practice
+        // can be turned back on in Show Mode, but only on purpose.
+        if enabled { practiceMode = false }
         notice = nil
         return true
     }
@@ -361,10 +367,11 @@ public final class ShowController {
         guard let track = activeCue?.track, let kernel else { return }
         let rate = kernel.buffer.sampleRate
         let stops = ([track.startSec] + track.markers.map(\.seconds)).sorted().map { Int($0 * rate) }
-        let here = kernel.positionFrames
+        let here = currentFrame(kernel)
         let target = forward ? stops.first { $0 > here + 1 } : stops.last { $0 < here - Int(rate / 2) }
         guard let target else { return }
         kernel.seek(toFrame: target)
+        seekingTo = nil
         positionSec = Double(target) / rate
         log?.record("marker", cue: track.title)
     }
@@ -384,6 +391,7 @@ public final class ShowController {
         // A click at or past the end would only end the cue.
         guard target < runEndFrame - 2 * declick else { return }
         kernel.jump(toFrame: target)
+        seekingTo = target
         positionSec = Double(target) / rate
         log?.record("seek", cue: track.title)
     }
@@ -405,7 +413,9 @@ public final class ShowController {
         guard let kernel, let track = activeCue?.track else { return }
         let rate = kernel.buffer.sampleRate
         // The kernel keeps at least a declick of fade; this keeps the next nudge counting from there.
-        let nearest = kernel.positionFrames + PlaybackKernel.declickFrames(sampleRate: rate)
+        // After a practice click the kernel lands first and keeps room for its rise too.
+        let room = PlaybackKernel.declickFrames(sampleRate: rate) * (seekingTo == nil ? 1 : 2)
+        let nearest = currentFrame(kernel) + room
         runEndFrame = min(max(runEndFrame + Int(seconds * rate), nearest), kernel.buffer.frames)
         kernel.setEnd(toFrame: runEndFrame)
         saveEnd(Double(runEndFrame) / rate, of: track, length: Double(kernel.buffer.frames) / rate)
@@ -444,7 +454,7 @@ public final class ShowController {
         guard state.holdsHouseEngine else { return }
         if let id = state.cueID, let kernel {
             // During F or panic the operator was stopping the cue, so the next arm starts from the top.
-            retained[id] = stopping ? nil : kernel.positionFrames
+            retained[id] = stopping ? nil : currentFrame(kernel)
         }
         let lostCue = activeCue
         apply(.deviceLost)
@@ -454,6 +464,10 @@ public final class ShowController {
 
     /// Call from a display-rate timer. Reads render-thread telemetry and notices the end of a cue.
     public func tick() {
+        if let target = seekingTo, let kernel {
+            let here = kernel.positionFrames
+            if here >= target, here < target + Int(kernel.buffer.sampleRate) { seekingTo = nil }
+        }
         refreshTelemetry()
         switch kernel?.phase {
         case .finished: apply(.finished)
@@ -471,6 +485,11 @@ public final class ShowController {
         if !deviceAvailable(uid) || !house.isRunning {
             deviceLost()
         }
+    }
+
+    /// Where the cue is, counting a practice click the render thread has not reached yet.
+    private func currentFrame(_ kernel: PlaybackKernel) -> Int {
+        seekingTo ?? kernel.positionFrames
     }
 
     private func refreshTelemetry() {
@@ -513,6 +532,7 @@ public final class ShowController {
                 kernel = nil
                 playNowCue = nil
                 stopping = false
+                seekingTo = nil
                 goGuard.clear()
                 armedSince = nil
                 positionSec = 0

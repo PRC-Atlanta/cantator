@@ -68,7 +68,8 @@ public final class PlaybackKernel: @unchecked Sendable {
     }
 
     private enum RampKind { case up, down }
-    private enum RampAction { case none, pause, finish, jump }
+    /// `settle` is the rise after a jump: nothing to do when it ends, and not the rise `]` starts.
+    private enum RampAction { case none, pause, finish, jump, settle }
 
     private static let ringCapacity = 32
 
@@ -333,9 +334,11 @@ public final class PlaybackKernel: @unchecked Sendable {
 
         case .hold:
             guard playing, !isFadingOut else { return }
-            jumpAfterPause = rampActive && rampAction == .jump
+            // A Hold inside a jump's dip, or a second Hold after one, keeps the jump's target.
+            if rampActive, rampAction == .jump { jumpAfterPause = true }
             foldEntry()
-            beginRamp(.down, length: declickFrames, action: .pause)
+            // Never longer than what is left before the end, or the cue would finish instead of holding.
+            beginRamp(.down, length: max(min(declickFrames, endFrame - position - 1), 1), action: .pause)
 
         case .fade(let requested):
             guard playing else { return }
@@ -393,10 +396,17 @@ public final class PlaybackKernel: @unchecked Sendable {
         case .setEnd(let frame):
             // F and panic are the operator ending the cue. A nudge never undoes them.
             guard !isStopping else { return }
+            // A jump on its way lands first: the end stays far enough past its target for the
+            // rise and a declick of fade, and the render loop starts the end fade from there.
+            if (rampActive && rampAction == .jump) || jumpAfterPause {
+                endFrame = min(max(frame, max(position, jumpTarget) + 2 * declickFrames), buffer.frames)
+                return
+            }
             // Never so close that the end fade would be shorter than the declick.
             endFrame = min(max(frame, position + declickFrames), buffer.frames)
-            // Otherwise the render loop starts the end fade where the new end needs it.
-            guard isFadingOut || (rampActive && rampKind == .up) else { return }
+            // Otherwise the render loop starts the end fade where the new end needs it. The short
+            // rise after a jump is left to finish.
+            guard isFadingOut || (rampActive && rampKind == .up && rampAction == .none) else { return }
             // Inside the automatic end fade: rise back to full when there is room before the new
             // fade point, or else fade again from the current level to land on the new end.
             let room = endFrame - fadeLead - position
@@ -504,7 +514,7 @@ public final class PlaybackKernel: @unchecked Sendable {
         case .down: envelope = 0
         }
         switch rampAction {
-        case .none: break
+        case .none, .settle: break
         case .pause:
             playing = false
             entryActive = false
@@ -513,7 +523,7 @@ public final class PlaybackKernel: @unchecked Sendable {
         case .finish: finishNow()
         case .jump:
             land(at: jumpTarget)
-            beginRamp(.up, length: declickFrames, action: .none)
+            beginRamp(.up, length: declickFrames, action: .settle)
         }
     }
 
