@@ -2,7 +2,25 @@ import AppKit
 import CantorCore
 import SwiftUI
 
+/// Opens the app, or, when Claude starts it with `--mcp`, serves the Claude connector on standard
+/// input and output instead: no window, no audio, no Dock icon. It ends when Claude closes the pipe.
 @main
+enum Launcher {
+    static func main() {
+        guard CommandLine.arguments.contains(ClaudeConnector.launchArgument) else {
+            CantorApp.main()
+            return
+        }
+        let own = ProcessInfo.processInfo.processIdentifier
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        ClaudeConnector(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0") {
+            // Another connector process has no app of its own (no NSApplication), so it is prohibited.
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .contains { $0.processIdentifier != own && $0.activationPolicy != .prohibited }
+        }.run()
+    }
+}
+
 struct CantorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()

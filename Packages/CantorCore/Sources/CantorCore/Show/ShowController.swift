@@ -75,6 +75,9 @@ public final class ShowController {
     @ObservationIgnored private var runEndFrame = 0
     /// F or panic was sent. The operator is ending the cue, so no nudge or resume may bring it back.
     @ObservationIgnored private var stopping = false
+    /// How many cues have finished (played out, faded or panic-faded), not counting a disarm or
+    /// hard stop, so the Simple queue moves on exactly when the Advanced pointer would.
+    @ObservationIgnored public private(set) var finishedCount = 0
     /// Where a practice click sent the cue, until the render thread reports it there. The kernel's
     /// own position is a buffer behind, and never catches up if the device has stopped.
     @ObservationIgnored private var seekingTo: Int?
@@ -376,7 +379,7 @@ public final class ShowController {
         log?.record("marker", cue: track.title)
     }
 
-    /// Practice only: moves the engaged cue to `seconds`, between its start and its end. While it
+    /// Practice only: moves the engaged cue to `seconds`, anywhere before its end, also ahead of its saved start. While it
     /// sounds it carries on from there; armed or held, GO plays from there. Never after F or panic.
     public func seek(toSec seconds: Double) {
         guard practiceMode, !stopping else { return }
@@ -387,7 +390,9 @@ public final class ShowController {
         guard let track = activeCue?.track, let kernel else { return }
         let rate = kernel.buffer.sampleRate
         let declick = PlaybackKernel.declickFrames(sampleRate: rate)
-        let target = max(Int(seconds * rate), Int(track.startSec * rate), 0)
+        // Anywhere in the recording, also before the saved start: practice may need the bars
+        // ahead of it. Arm and GO still begin at the saved start.
+        let target = max(Int(seconds * rate), 0)
         // A click at or past the end would only end the cue.
         guard target < runEndFrame - 2 * declick else { return }
         kernel.jump(toFrame: target)
@@ -542,7 +547,10 @@ public final class ShowController {
         }
         // A cue that played to its end, faded or stopped moved the pointer on, so a `[` or `]` still
         // meant for it must wait. A disarm or hard stop leaves the pointer where it was.
-        if event == .finished { releasedAt = clock() }
+        if event == .finished {
+            releasedAt = clock()
+            finishedCount += 1
+        }
         if event == .finished, let finishedCue {
             log?.record("finished", cue: finishedCue.title)
             if let index = cues.firstIndex(where: { $0.id == finishedCue.id }), index + 1 < cues.count {

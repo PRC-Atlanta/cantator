@@ -97,6 +97,9 @@ final class AppModel {
     /// asked for, and only then: a field that lost focus mid-word would turn typing into transport keys.
     var simpleArmPresses = 0
     var simpleTag: String?
+    /// The queued song that went live, so the queue can move on to the next one when it ends.
+    /// With the show's finished count then, so a disarm or hard stop does not move the queue on.
+    @ObservationIgnored private var queuePlaying: (track: UUID, finished: Int)?
 
     let show: ShowController
     let cueBus = CueBus()
@@ -246,6 +249,7 @@ final class AppModel {
             show.checkDevice()
             classifyNewFiles()
             copyNext()
+            takeConnectorQueue()
         }
         if tickCount.isMultiple(of: 30 * 300) { refreshClaudeConnection() }
         if showLoadPending, loadedPlanID != nil, show.load(cues: showCues()) {
@@ -259,6 +263,7 @@ final class AppModel {
             if rescanPending, !isScanning { rescan() }
             if claudeConnection == .checking, !isCheckingClaude { refreshClaudeConnection() }
         }
+        advanceSimpleQueue()
         houseMeter.update(left: show.peakLeft, right: show.peakRight)
         if let kernel = cueBus.kernel {
             let peaks = kernel.takePeaks()
@@ -774,6 +779,85 @@ final class AppModel {
     func selectSimpleTrack(_ id: UUID?) {
         simpleTrackID = id
         preparePlayNow(simpleTrack)
+    }
+
+    // MARK: Simple queue
+
+    /// The queued songs still in the library, in order.
+    var simpleQueue: [Track] {
+        settings.simpleQueue.compactMap { id in library.track(id: id).flatMap { $0.isExcluded ? nil : $0 } }
+    }
+
+    private func setSimpleQueue(_ ids: [UUID]) {
+        guard ids != settings.simpleQueue else { return }
+        settings.simpleQueue = ids
+        record("settings") { try settingsFile.save(settings) }
+    }
+
+    /// Puts songs in the queue, at the end or before the song `anchor`. A song already queued
+    /// moves to the new spot, so each is in the queue once. Queueing never plays or picks.
+    func addToSimpleQueue(_ ids: [UUID], before anchor: UUID? = nil) {
+        var seen = Set<UUID>()
+        let adding = ids.filter { library.track(id: $0) != nil && seen.insert($0).inserted }
+        guard !adding.isEmpty else { return }
+        var queue = settings.simpleQueue
+        // Where the drop was aimed, by the song that sat there (or the next one not being moved),
+        // so removing the moved ones above it doesn't shift the spot.
+        let target = anchor.flatMap { a in queue.firstIndex(of: a).flatMap { i in queue[i...].first { !adding.contains($0) } } }
+        queue.removeAll { adding.contains($0) }
+        let spot = target.flatMap { queue.firstIndex(of: $0) } ?? queue.count
+        queue.insert(contentsOf: adding, at: spot)
+        setSimpleQueue(queue)
+    }
+
+    func removeFromSimpleQueue(_ id: UUID) {
+        setSimpleQueue(settings.simpleQueue.filter { $0 != id })
+    }
+
+    func moveSimpleQueue(from source: IndexSet, to destination: Int) {
+        // The list shows only songs still in the library, so move within those.
+        var queue = simpleQueue.map(\.id)
+        queue.move(fromOffsets: source, toOffset: destination)
+        setSimpleQueue(queue)
+    }
+
+    func clearSimpleQueue() {
+        setSimpleQueue([])
+    }
+
+    /// Loads a queue the Claude connector asked for. Checked once a second, and so soon after
+    /// launch too. Like any queue change it is silent: nothing is picked, armed or played.
+    private func takeConnectorQueue() {
+        guard let ids = ConnectorStore().takeQueueRequest() else { return }
+        var seen = Set<UUID>()
+        setSimpleQueue(ids.filter { library.track(id: $0) != nil && seen.insert($0).inserted })
+        runLog.record("connector-queue", cue: "\(settings.simpleQueue.count) songs")
+    }
+
+    /// When a queued song has finished (played out, faded or panic-faded, as moves the Advanced
+    /// pointer on), picks the next one in the queue, silently, so Arm is ready for it. Not after a
+    /// disarm or hard stop, and only if the operator is still on the song that played.
+    private func advanceSimpleQueue() {
+        guard isSimple else {
+            queuePlaying = nil
+            return
+        }
+        switch show.state {
+        case .live:
+            let id = show.activeCue?.track?.id
+            queuePlaying = id.flatMap { settings.simpleQueue.contains($0) ? ($0, show.finishedCount) : nil }
+        case .faulted:
+            queuePlaying = nil
+        case .idle:
+            guard let played = queuePlaying else { return }
+            queuePlaying = nil
+            let queue = simpleQueue.map(\.id)
+            guard show.finishedCount > played.finished, simpleTrackID == played.track, playNowLoading == nil,
+                  let index = queue.firstIndex(of: played.track), index + 1 < queue.count else { return }
+            selectSimpleTrack(queue[index + 1])
+        default:
+            break
+        }
     }
 
     /// Arm, from the A key, the Transport menu and the big button: the pointed cue in Advanced, the

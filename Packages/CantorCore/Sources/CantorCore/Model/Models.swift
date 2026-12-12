@@ -1042,6 +1042,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var appearance = "dark"
     /// Advanced (Full) for a fresh install and for settings saved before the choice existed.
     public var operatorMode = OperatorMode.full
+    /// The Simple view's queue: track ids in the order the operator means to play them.
+    public var simpleQueue: [UUID] = []
     /// When Cantor started watching each folder. Only files that arrive later count as new.
     public var watchedSince: [String: Date] = [:]
     /// Every service type seen in Planning Center, name by id, so Settings can list them all.
@@ -1082,6 +1084,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         isolateSystemSound = try c.decodeIfPresent(Bool.self, forKey: .isolateSystemSound) ?? isolateSystemSound
         appearance = try c.decodeIfPresent(String.self, forKey: .appearance) ?? appearance
         operatorMode = (try? c.decodeIfPresent(OperatorMode.self, forKey: .operatorMode)) ?? operatorMode
+        simpleQueue = (try? c.decodeIfPresent([UUID].self, forKey: .simpleQueue)) ?? simpleQueue
         watchedSince = try c.decodeIfPresent([String: Date].self, forKey: .watchedSince) ?? watchedSince
         serviceTypes = try c.decodeIfPresent([String: String].self, forKey: .serviceTypes) ?? serviceTypes
         importAllServiceTypes = try c.decodeIfPresent(Bool.self, forKey: .importAllServiceTypes) ?? importAllServiceTypes

@@ -221,6 +221,9 @@ private struct CurrentCuePanel: View {
                 HStack(alignment: .firstTextBaseline, spacing: 22) {
                     F6Readout("FADE", "\(String(format: "%.1f", track.fadeOutSec)) s")
                     F6Readout("GAIN", TimeText.decibels(cue.gainDb))
+                    // The saved start, amber when it is well into the recording, so a song that
+                    // begins partway through is no surprise.
+                    F6Readout("START", TimeText.tenths(track.startSec), color: track.startSec >= 5 ? Theme.armed : EQTheme.passes)
                     // While engaged, the end this run is heading for. [ and ] save it with the track too.
                     if show.state.holdsHouseEngine, show.activeCue?.id == cue.id {
                         F6Readout("END", TimeText.tenths(show.endSec))

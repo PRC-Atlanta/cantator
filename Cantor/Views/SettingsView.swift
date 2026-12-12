@@ -64,6 +64,7 @@ private struct ServicesSettings: View {
             } footer: {
                 Text("Works with services built here or synced. Uses the Claude account that Claude Code on this Mac is signed in to, and counts toward its usage. Claude gets file names, folder names, durations and item titles, never paths or audio, and nothing it suggests is applied until you accept it. On, it adds the Claude pane here, its status at the bottom of the sidebar and Resolve Ambiguous in the Service toolbar. Off, Cantator guesses from names.")
             }
+            ClaudeConnectorSection()
             Section {
                 Picker("New files", selection: Binding(
                     get: { model.settings.newFileHandling },
@@ -322,6 +323,53 @@ private struct PlanningCenterSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// How to let the Claude app or Claude Code reach Cantator: copy one of two snippets. Cantator
+/// cannot add itself, since it has no access to Claude's own settings.
+struct ClaudeConnectorSection: View {
+    @State private var copied: String?
+
+    private var executable: String { Bundle.main.executablePath ?? "/Applications/Cantator.app/Contents/MacOS/Cantator" }
+
+    private var desktopConfig: String {
+        let path = executable.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return """
+        {
+          "mcpServers": {
+            "cantator": {
+              "command": "\(path)",
+              "args": ["\(ClaudeConnector.launchArgument)"]
+            }
+          }
+        }
+        """
+    }
+
+    private var codeCommand: String {
+        "claude mcp add --scope user cantator -- '\(executable.replacingOccurrences(of: "'", with: "'\\''"))' \(ClaudeConnector.launchArgument)"
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Claude app") {
+                Button(copied == "app" ? "Copied" : "Copy Config") { copy(desktopConfig, "app") }
+            }
+            LabeledContent("Claude Code") {
+                Button(copied == "code" ? "Copied" : "Copy Command") { copy(codeCommand, "code") }
+            }
+        } header: {
+            Text("Claude Connector")
+        } footer: {
+            Text("Lets Claude look through the library and load the Simple view's queue, for example from a typed list or a photo of one. Claude cannot play, arm, stop or change anything. Claude app: Settings, Developer, Edit Config, add the copied entry to the file, then reopen Claude. Claude Code: paste the copied command in Terminal. Do this again if Cantator is moved.")
+        }
+    }
+
+    private func copy(_ text: String, _ which: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = which
     }
 }
 

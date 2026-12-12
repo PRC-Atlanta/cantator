@@ -966,6 +966,124 @@ final class ShowControllerTests: XCTestCase {
         XCTAssertEqual(show.positionSec, 3.1, accuracy: 0.05)
     }
 
+    func testPracticeClickCanGoBeforeTheSavedStart() {
+        var late = cue("late")
+        late.track?.startSec = 6
+        let show = controller()
+        show.practiceMode = true
+        XCTAssertNil(show.armStandalone(late))
+        XCTAssertEqual(show.positionSec, 6, accuracy: 0.01, "armed at its saved start")
+        time += 1
+        show.go()
+        house.render(seconds: 0.5)
+        show.tick()
+        show.seek(toSec: 2)
+        house.render(seconds: 0.5)
+        show.tick()
+        XCTAssertEqual(show.state, .live("late"))
+        XCTAssertEqual(show.positionSec, 2.5, accuracy: 0.1, "a click before the start plays from there")
+        show.panicPressed()
+        for _ in 0..<8 { house.render(seconds: 0.5); show.tick() }
+        XCTAssertEqual(show.state, .idle)
+        time += 5
+        XCTAssertNil(show.armStandalone(late))
+        XCTAssertEqual(show.positionSec, 6, accuracy: 0.01, "the next arm is back at the saved start")
+    }
+
+    func testASongAfterAPracticeStopStartsFromItsTop() {
+        for viaList in [true, false] {
+            let show = controller()
+            show.practiceMode = true
+            XCTAssertNil(viaList ? show.arm() : show.armStandalone(cue("x")))
+            time += 1
+            show.go()
+            house.render(seconds: 0.5)
+            show.tick()
+            show.seek(toSec: 5)
+            house.render(seconds: 0.5)
+            show.tick()
+            show.panicPressed()
+            house.render(seconds: 3)
+            show.tick()
+            XCTAssertEqual(show.state, .idle)
+            time += 5
+            XCTAssertNil(viaList ? show.arm() : show.armStandalone(cue("y")))
+            XCTAssertEqual(show.positionSec, 0, accuracy: 0.01, "armed at its top (list: \(viaList))")
+            time += 1
+            show.go()
+            house.render(seconds: 0.2)
+            show.tick()
+            XCTAssertEqual(show.positionSec, 0.2, accuracy: 0.05, "and plays from there (list: \(viaList))")
+            show.seek(toSec: 0)
+            house.render(seconds: 0.2)
+            show.tick()
+            XCTAssertEqual(show.positionSec, 0.2, accuracy: 0.1, "a click at the start goes to the start (list: \(viaList))")
+        }
+    }
+
+    func testASongAfterAnyPracticeStopStartsFromItsTop() {
+        // How the first song was stopped: one Esc, two, Esc while held, Esc right after the click.
+        for variant in 0..<5 {
+            let show = controller()
+            show.practiceMode = true
+            XCTAssertNil(show.armStandalone(cue("x")))
+            time += 1
+            show.go()
+            house.render(seconds: 0.5)
+            show.tick()
+            show.seek(toSec: 5)
+            switch variant {
+            case 0:
+                house.render(seconds: 0.5); show.tick()
+                show.panicPressed()
+            case 1:
+                house.render(seconds: 0.5); show.tick()
+                show.panicPressed(); show.panicPressed()
+            case 2:
+                house.render(seconds: 0.5); show.tick()
+                show.hold(); house.render(seconds: 0.2); show.tick()
+                show.seek(toSec: 7)
+                show.panicPressed()
+            case 3:
+                show.panicPressed()
+            default:
+                show.panicPressed(); show.panicPressed()
+            }
+            for _ in 0..<10 { house.render(seconds: 0.5); show.tick() }
+            XCTAssertEqual(show.state, .idle, "variant \(variant)")
+            time += 5
+            XCTAssertNil(show.armStandalone(cue("y")), "variant \(variant)")
+            XCTAssertEqual(show.positionSec, 0, accuracy: 0.01, "variant \(variant)")
+            time += 1
+            show.go()
+            house.render(seconds: 0.2)
+            show.tick()
+            XCTAssertEqual(show.positionSec, 0.2, accuracy: 0.05, "variant \(variant)")
+            show.seek(toSec: 0)
+            house.render(seconds: 0.2)
+            show.tick()
+            XCTAssertEqual(show.positionSec, 0.2, accuracy: 0.1, "variant \(variant)")
+        }
+    }
+
+    func testFinishedCountsFadesButNotHardStopsOrDisarms() {
+        let show = controller()
+        armAndGo(show)
+        show.panicPressed()
+        for _ in 0..<8 { house.render(seconds: 0.5); show.tick() }
+        XCTAssertEqual(show.state, .idle)
+        XCTAssertEqual(show.finishedCount, 1, "a panic fade finishes the cue")
+        time += 5
+        XCTAssertNil(show.armStandalone(cue("y")))
+        time += 1
+        show.go()
+        house.render(seconds: 0.2); show.tick()
+        show.panicPressed(); show.panicPressed()
+        for _ in 0..<4 { house.render(seconds: 0.5); show.tick() }
+        XCTAssertEqual(show.state, .idle)
+        XCTAssertEqual(show.finishedCount, 1, "a hard stop does not")
+    }
+
     func testEndNudgeRightAfterASeekStaysPastWhereItLands() {
         let show = controller()
         armAndGo(show)
