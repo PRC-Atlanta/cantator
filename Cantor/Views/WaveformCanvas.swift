@@ -68,3 +68,30 @@ struct WaveformCanvas: View, Equatable {
         }
     }
 }
+
+/// What the empty waveform area says while a track has not been analyzed.
+struct UnprocessedMessage: Equatable {
+    let title: String
+    let detail: String
+}
+
+/// Drawn over a waveform. Clicks and drags pass through to it.
+struct UnprocessedLabel: View {
+    let message: UnprocessedMessage
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Label(message.title, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.armed)
+            Text(message.detail)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+}

@@ -617,6 +617,9 @@ private struct WaveformEditor: View {
                 peaks: model.peaks(for: track.id), durationSec: track.durationSec, startSec: track.startSec,
                 endSec: track.endSec, fadeSec: track.fadeOutSec, markers: track.markers
             )
+            .overlay {
+                if let message = model.unprocessedMessage(for: track) { UnprocessedLabel(message: message) }
+            }
             .overlay(alignment: .topLeading) {
                 if let position = model.auditionPositionSec, track.durationSec > 0, model.cueBus.trackID == track.id {
                     Rectangle().fill(Theme.cue).frame(width: 2)

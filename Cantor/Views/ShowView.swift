@@ -531,6 +531,9 @@ private struct ShowWaveform: View {
             background: .clear, fill: Color.white.opacity(0.62), dimFill: Color.white.opacity(0.18)
         )
         .overlay {
+            if let message = model.unprocessedMessage(for: track) { UnprocessedLabel(message: message) }
+        }
+        .overlay {
             GeometryReader { geometry in
                 if live, track.durationSec > 0 {
                     Rectangle()

@@ -125,7 +125,7 @@ final class AppModel {
     @ObservationIgnored private var playNowCache: [UUID: PCMBuffer] = [:]
     @ObservationIgnored private var playNowPreload: UUID?
     @ObservationIgnored private var playNowRequest: UUID?
-    @ObservationIgnored private var failedAnalysis = Set<UUID>()
+    private var failedAnalysis = Set<UUID>()
     @ObservationIgnored private var cuesNeedRefresh = false
     /// Cues a refresh in Show Mode moved to new ids (Planning Center re-added the song), old id to
     /// new, until the show takes the new cue list. The program uses it to keep marking the cue the
@@ -519,6 +519,29 @@ final class AppModel {
 
     private func needsAnalysis(_ track: Track) -> Bool {
         !track.isAnalyzed && track.isLocal && !track.isExcluded && !failedAnalysis.contains(track.id)
+    }
+
+    /// Why a track has no waveform yet, for the waveform area to say. Nil once it is analyzed.
+    func unprocessedMessage(for track: Track) -> UnprocessedMessage? {
+        guard !track.isAnalyzed else { return nil }
+        if !track.isLocal {
+            return track.hasCloudOnlyCopy
+                ? UnprocessedMessage(title: "Not processed: not downloaded", detail: "Use Make Local in Library to copy it to this Mac.")
+                : UnprocessedMessage(title: "Not processed: file is missing", detail: "Cantator can't find this file on this Mac.")
+        }
+        if track.isExcluded {
+            return UnprocessedMessage(title: "Not processed", detail: "Excluded files are not processed.")
+        }
+        if failedAnalysis.contains(track.id) {
+            return UnprocessedMessage(title: "Could not be processed", detail: "This file could not be read. Try importing it again.")
+        }
+        if loadedPlanID != nil {
+            return UnprocessedMessage(
+                title: "This file has not been processed yet",
+                detail: "Its level is not matched. Unload the service to process it."
+            )
+        }
+        return UnprocessedMessage(title: "Processing this file…", detail: "The waveform and level appear when it is done.")
     }
 
     private func peaksURL(_ id: UUID) -> URL {
