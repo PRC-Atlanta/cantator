@@ -1822,6 +1822,16 @@ final class AppModel {
     // MARK: New files
 
     private func noteNewFiles(previousIDs: Set<UUID>, scan: [ScannedFile], replaced: [UUID: UUID]) {
+        // Importing a file is the operator saying it is a playback. When its audio joined a track
+        // in Excluded, bring that track back, or the import would seem to do nothing.
+        let revived = library.excludedTracks.filter { track in
+            track.files.contains { pendingImports.contains($0.path) }
+        }
+        if !revived.isEmpty {
+            keepTracks(Set(revived.map(\.id)))
+            let names = revived.map { "“\($0.title)”" }.joined(separator: ", ")
+            alert = "\(names) \(revived.count == 1 ? "was" : "were") in Excluded. Importing brought \(revived.count == 1 ? "it" : "them") back to the library."
+        }
         let before = inbox
         // A file found to be a stem leaves the inbox.
         inbox.reconcile(replaced: replaced, existing: Set(library.playbackTracks.map(\.id)))
